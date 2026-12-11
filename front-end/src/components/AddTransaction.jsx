@@ -1,43 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import './AddTransaction.css';
 import axios from 'axios';
 import CategoryDropdown from './categoryDropdown';
+import { todayLocal } from '../utils/date';
+import { useBudgetSpace } from '../context/BudgetSpaceContext';
 
-function AddTransaction({ onAddTransaction, onClose }) {
+// `defaultDate` (YYYY-MM-DD) is used instead of today when adding to a past month.
+function AddTransaction({ onAddTransaction, onClose, defaultDate }) {
   const BASE_URL = process.env.REACT_APP_SERVER_HOSTNAME;
+  const { activeId } = useBudgetSpace(); // new expenses go to the budget being viewed
 
   const [transaction, setTransaction] = useState({
     merchant: '',
     category: '',
     amount: '',
-    date: '',
-    accountId: '',
+    date: defaultDate || todayLocal(), // default to today in the user's local timezone
   });
-
-  const [accounts, setAccounts] = useState([]);
-
-  useEffect(() => {
-    const fetchAccounts = async () => {
-      try {
-        const userId = localStorage.getItem('id');
-        const response = await axios.get(`${BASE_URL}/api/accounts`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-        });
-        setAccounts(response.data);
-        
-        if (response.data.length > 0) {
-          setTransaction(prev => ({
-            ...prev,
-            accountId: response.data[0]._id
-          }));
-        }
-      } catch (error) {
-        console.error('Error fetching accounts:', error);
-      }
-    };
-
-    fetchAccounts();
-  }, [BASE_URL]);
 
   const handleInputChange = (name, value) => {
     setTransaction((prev) => ({ ...prev, [name]: value }));
@@ -52,22 +30,19 @@ function AddTransaction({ onAddTransaction, onClose }) {
         return;
     }
 
-    const { merchant, category, amount, date, accountId } = transaction;
+    const { merchant, category, amount, date } = transaction;
 
-    if (merchant && category && amount && date && accountId) {
+    if (merchant && category && amount && date) {
         try {
-            const inputDate = new Date(date);
-            inputDate.setMinutes(inputDate.getMinutes() + inputDate.getTimezoneOffset());
-
             const response = await axios.post(
                 `${BASE_URL}/api/transactions`,
                 {
                     merchant,
                     category,
                     amount: parseFloat(amount),
-                    date: inputDate.toISOString().split('T')[0],
-                    accountId,
+                    date, // YYYY-MM-DD exactly as chosen; no timezone conversion
                     userId,
+                    budgetSpaceId: activeId,
                 },
                 {
                     headers: { Authorization: `Bearer ${token}` },
@@ -80,8 +55,7 @@ function AddTransaction({ onAddTransaction, onClose }) {
                 merchant: '',
                 category: '',
                 amount: '',
-                date: '',
-                accountId: accounts.length > 0 ? accounts[0]._id : '',
+                date: defaultDate || todayLocal(),
             });
             onClose();
         } catch (error) {
@@ -122,19 +96,6 @@ function AddTransaction({ onAddTransaction, onClose }) {
             value={transaction.amount}
             onChange={(e) => handleInputChange('amount', e.target.value)}
           />
-        </label>
-        <label>
-          Account:
-          <select
-            value={transaction.accountId}
-            onChange={(e) => handleInputChange('accountId', e.target.value)}
-          >
-            {accounts.map((account) => (
-              <option key={account._id} value={account._id}>
-                {account.type} - {account.number}
-              </option>
-            ))}
-          </select>
         </label>
         <label>
           Date:

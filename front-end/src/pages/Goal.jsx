@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import './Goal.css';
 import GoalForm from './GoalForm';
+import { useBudgetSpace } from '../context/BudgetSpaceContext';
 
 const Goal = ({ currentUserId }) => {
+    const { personal } = useBudgetSpace(); // savings goals always belong to the Personal Budget
     const [goals, setGoals] = useState([]);
     const [currentGoal, setCurrentGoal] = useState(null);
     const [showEditModal, setShowEditModal] = useState(false);
@@ -229,6 +231,7 @@ const Goal = ({ currentUserId }) => {
     return (
         <main className="Goal">
             <h1>Goals</h1>
+            <p className="overview-muted" data-testid="goals-note" style={{ textAlign: 'center' }}>Savings goals are managed under your {personal?.name || 'Personal Budget'}.</p>
             <div className="grid-container">
                 {/* Create Goals Section */}
                 <div className="grid-item3">

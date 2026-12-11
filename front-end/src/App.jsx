@@ -7,15 +7,14 @@ import {
   useLocation,
 } from 'react-router-dom';
 import Home from './pages/home';
-import Goal from './pages/Goal';
 import LoginPage from './pages/loginPage';
 import Registration from './pages/registration';
 import RecurringPayments from './pages/RecurringPayments';
 import Me from './pages/me';
-import Balances from './pages/Balances';
 import Transactions from './pages/Transactions';
 import BottomNav from './components/bottomNav';
 import ProtectedRoute from './components/ProtectedRoute';
+import { BudgetSpaceProvider } from './context/BudgetSpaceContext';
 
 function App() {
   const [authToken, setAuthToken] = useState(localStorage.getItem('token'));
@@ -43,7 +42,18 @@ function App() {
 
 function AppContent({ authToken, handleLogin, handleLogout }) {
   const location = useLocation();
+  if (authToken) {
+    return (
+      <BudgetSpaceProvider key={authToken}>
+        <AppRoutes authToken={authToken} handleLogin={handleLogin} handleLogout={handleLogout} location={location} />
+      </BudgetSpaceProvider>
+    );
+  }
+  return <AppRoutes authToken={authToken} handleLogin={handleLogin} handleLogout={handleLogout} location={location} />;
+}
 
+function AppRoutes({ authToken, handleLogin, handleLogout, location }) {
+  // Keyed by the login token: logging in or out starts a fresh session on the Personal Budget.
   return (
     <>
       {/* Removed global header */}
@@ -68,14 +78,16 @@ function AppContent({ authToken, handleLogin, handleLogout }) {
               }
             >
               <Route path="/" element={<Home onLogout={handleLogout} />} />
-              <Route path="/goal" element={<Goal />} />
+              {/* Goals page is hidden for now (pages/Goal.jsx, its API and data are kept); old links go home */}
+              <Route path="/goal" element={<Navigate to="/" replace />} />
               <Route path="/transactions" element={<Transactions />} />
+              {/* Old URL kept so bookmarks still work */}
               <Route
                 path="/recurringPayments"
-                element={<RecurringPayments />}
+                element={<Navigate to="/balances" replace />}
               />
               <Route path="/me" element={<Me />} />
-              <Route path="/balances" element={<Balances />} />
+              <Route path="/balances" element={<RecurringPayments />} />
               {/* Removed the /charts route */}
               <Route path="*" element={<Navigate to="/" />} />
             </Route>

@@ -3,17 +3,14 @@ import { useState, useEffect } from 'react';
 import axios from 'axios';
 
 const Balances = () => {
-  const [accounts, setAccounts] = useState([]);
   const [debts, setDebts] = useState([]);
   const [showModal, setShowModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [currentItemIndex, setCurrentItemIndex] = useState(null);
-  const [isDebtModal, setIsDebtModal] = useState(false);
 
   const [newItem, setNewItem] = useState({
     type: '',
     amount: '',
-    number: '',
     dueDate: '',
     paymentSchedule: ''
   });
@@ -25,11 +22,6 @@ const Balances = () => {
     const token = localStorage.getItem('token');
     if (token) {
       try {
-        const responseAccounts = await axios.get(`${BASE_URL}/api/accounts`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        setAccounts(responseAccounts.data);
-
         const responseDebts = await axios.get(`${BASE_URL}/api/debts`, {
           headers: { Authorization: `Bearer ${token}` }
         });
@@ -55,10 +47,10 @@ const Balances = () => {
 
   const handleAddOrEditItem = () => {
     const token = localStorage.getItem('token');
-    const route = isDebtModal ? `${BASE_URL}/api/debts` : `${BASE_URL}/api/accounts`;
+    const route = `${BASE_URL}/api/debts`;
   
     // Validation for required fields
-    if (!newItem.type || !newItem.amount || (isDebtModal && (!newItem.paymentSchedule || !newItem.totalPayments || !newItem.dueDate))) {
+    if (!newItem.type || !newItem.amount || !newItem.paymentSchedule || !newItem.totalPayments || !newItem.dueDate) {
       alert("Please fill out all required fields before submitting.");
       return; 
     }
@@ -70,38 +62,24 @@ const Balances = () => {
       };
   
       if (isEditing) {
-        const id = isDebtModal ? debts[currentItemIndex]._id : accounts[currentItemIndex]._id;
+        const id = debts[currentItemIndex]._id;
   
-        if (isDebtModal) {
-          newItem.totalPayments = newItem.totalPayments || debts[currentItemIndex].dueDates.length;
-        }
+        newItem.totalPayments = newItem.totalPayments || debts[currentItemIndex].dueDates.length;
   
         axios.put(`${route}/${id}`, newItem, { headers })
           .then(response => {
-            if (isDebtModal) {
-              const updatedDebts = [...debts];
-              updatedDebts[currentItemIndex] = response.data;
-              setDebts(updatedDebts);
-            } else {
-              const updatedAccounts = [...accounts];
-              updatedAccounts[currentItemIndex] = response.data;
-              setAccounts(updatedAccounts);
-            }
+            const updatedDebts = [...debts];
+            updatedDebts[currentItemIndex] = response.data;
+            setDebts(updatedDebts);
             fetchData(); 
           })
           .catch(err => console.error("Error updating item:", err));
       } else {
-        if (isDebtModal) {
-          newItem.totalPayments = newItem.totalPayments || debts[currentItemIndex]?.dueDates?.length || 1; 
-        }
+        newItem.totalPayments = newItem.totalPayments || 1;
   
         axios.post(route, newItem, { headers })
           .then(response => {
-            if (isDebtModal) {
-              setDebts([...debts, response.data]);
-            } else {
-              setAccounts([...accounts, response.data]);
-            }
+            setDebts([...debts, response.data]);
             fetchData();
           })
           .catch(err => console.error("Error adding item:", err));
@@ -112,11 +90,9 @@ const Balances = () => {
     }
   };
 
-  const handleDeleteItem = (index, isDebt) => {
+  const handleDeleteItem = (index) => {
     const token = localStorage.getItem('token');
-    const route = isDebt ? `${BASE_URL}/api/debts` : `${BASE_URL}/api/accounts`;
-
-    const id = isDebt ? debts[index]._id : accounts[index]._id;
+    const id = debts[index]._id;
 
     if (token) {
       const headers = {
@@ -124,15 +100,9 @@ const Balances = () => {
         'Content-Type': 'application/json'
       };
 
-      axios.delete(`${route}/${id}`, { headers })
+      axios.delete(`${BASE_URL}/api/debts/${id}`, { headers })
         .then(() => {
-          if (isDebt) {
-            const updatedDebts = debts.filter(debt => debt._id !== id);
-            setDebts(updatedDebts);
-          } else {
-            const updatedAccounts = accounts.filter(account => account._id !== id);
-            setAccounts(updatedAccounts);
-          }
+          setDebts(debts.filter(debt => debt._id !== id));
         })
         .catch(err => console.error("Error deleting item:", err));
     } else {
@@ -140,22 +110,12 @@ const Balances = () => {
     }
   };
 
-  const handleEditItem = (index, isDebt) => {
-    if (isDebt) {
-      setNewItem({
-        ...debts[index],
-        amount: debts[index].amount.toFixed(2), 
-      });
-      setCurrentItemIndex(index);
-      setIsDebtModal(true);
-    } else {
-      setNewItem({
-        ...accounts[index],
-        amount: accounts[index].amount.toFixed(2),
-      });
-      setCurrentItemIndex(index);
-      setIsDebtModal(false);
-    }
+  const handleEditItem = (index) => {
+    setNewItem({
+      ...debts[index],
+      amount: debts[index].amount.toFixed(2), 
+    });
+    setCurrentItemIndex(index);
     setIsEditing(true);
     setShowModal(true);
   };
@@ -164,14 +124,12 @@ const Balances = () => {
     setNewItem({ 
       type: '', 
       amount: '', 
-      number: '', 
       dueDate: '', 
       paymentSchedule: '', 
       totalPayments: '' 
     });
     setShowModal(false);
     setIsEditing(false);
-    setIsDebtModal(false);
   };
 
 
@@ -189,15 +147,6 @@ const Balances = () => {
     }
   
     try {
-      const selectedAccountId = dueDate.isPaid 
-        ? promptAccountSelection(accounts, 'Select an account to deposit the previously paid amount:') 
-        : promptAccountSelection(accounts, 'Select an account to pay from:');
-  
-      if (!selectedAccountId) {
-        alert('Operation cancelled.');
-        return;
-      }
-  
       const headers = {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -205,7 +154,7 @@ const Balances = () => {
   
       const response = await axios.put(
         `${BASE_URL}/api/debts/${debtId}/dueDates/${dateIndex}`,
-        { accountId: selectedAccountId, isUndo: dueDate.isPaid },
+        { isUndo: dueDate.isPaid },
         { headers }
       );
   
@@ -216,57 +165,9 @@ const Balances = () => {
     }
   };
 
-  const promptAccountSelection = (accounts, message) => {
-    if (!accounts || accounts.length === 0) {
-      alert('No accounts available.');
-      return null;
-    }
-  
-    const accountOptions = accounts
-      .map((account, index) => `${index + 1}: ${account.type} - ${formatCurrency(account.amount)}`)
-      .join('\n');
-  
-    const selectedOption = prompt(
-      `${message}\n${accountOptions}\nEnter the number corresponding to your choice:`
-    );
-  
-    const selectedIndex = parseInt(selectedOption, 10) - 1;
-    if (selectedIndex >= 0 && selectedIndex < accounts.length) {
-      return accounts[selectedIndex]._id;
-    } else {
-      alert('Invalid selection.');
-      return null;
-    }
-  };
-
   return (
     <main className="Home">
       <div className="container">
-        <section className="accounts-section">
-          <h1>Account Balances</h1>
-          <p>View and edit all bank account information below</p>
-          {accounts.length > 0 ? (
-            accounts.map((account, index) => (
-              <div key={index}>
-                <div className="account-type">
-                  {account.type} - XXXX{account.number}
-                </div>
-                <div className="account-balance">
-                  {formatCurrency(account.amount)}
-                </div>
-                <button className="edit-button" onClick={() => handleEditItem(index, false)}>Edit</button>
-                <button className="delete-button" onClick={() => handleDeleteItem(index, false)}>Delete</button>
-              </div>
-            ))
-          ) : (
-            <p>No accounts added yet.</p>
-          )}
-          <div className="add-accounts">
-            <button className="add-more-button" onClick={() => { setShowModal(true); setIsDebtModal(false) }}>
-              Add More Accounts
-            </button>
-          </div>
-        </section>
         <section className="debt-section">
           <h1>Debt Management</h1>
           <p>View and manage your debts below:</p>
@@ -309,8 +210,8 @@ const Balances = () => {
                   )}
                 </div>
                 <div className="debt-actions">
-                  <button className="edit-button" onClick={() => handleEditItem(index, true)}>Edit</button>
-                  <button className="delete-button" onClick={() => handleDeleteItem(index, true)}>Delete</button>
+                  <button className="edit-button" onClick={() => handleEditItem(index)}>Edit</button>
+                  <button className="delete-button" onClick={() => handleDeleteItem(index)}>Delete</button>
                 </div>
               </div>
             ))
@@ -320,10 +221,7 @@ const Balances = () => {
           <div className="add-debt">
             <button
               className="add-more-button"
-              onClick={() => {
-                setShowModal(true);
-                setIsDebtModal(true);
-              }}
+              onClick={() => setShowModal(true)}
             >
               Add More Debt
             </button>
@@ -333,27 +231,16 @@ const Balances = () => {
       {showModal && (
         <div className="modal">
           <div className="modal-content">
-            <h2>{isEditing ? (isDebtModal ? 'Edit Debt' : 'Edit Account') : (isDebtModal ? 'Add New Debt' : 'Add New Account')}</h2>
+            <h2>{isEditing ? 'Edit Debt' : 'Add New Debt'}</h2>
             <label>
-              {isDebtModal ? 'Debt Type:' : 'Account Type:'}
+              Debt Type:
               <input
                 type="text"
                 value={newItem.type}
                 onChange={(e) => setNewItem({ ...newItem, type: e.target.value })}
-                placeholder={isDebtModal ? "e.g., Car Loan" : "e.g., Checking"}
+                placeholder="e.g., Car Loan"
               />
             </label>
-            {!isDebtModal && (
-              <label>
-                Last 4 Digits of Account Number:
-                <input
-                  type="text"
-                  value={newItem.number}
-                  onChange={(e) => setNewItem({ ...newItem, number: e.target.value })}
-                  placeholder="e.g., 1234"
-                />
-              </label>
-            )}
             <label>
               Amount:
               <input
@@ -363,8 +250,7 @@ const Balances = () => {
                 placeholder="e.g., 5000"
               />
             </label>
-            {isDebtModal && (
-              <>
+            <>
                 <label>
                   Payment Schedule:
                   <select
@@ -394,8 +280,7 @@ const Balances = () => {
                     onChange={(e) => setNewItem({ ...newItem, dueDate: e.target.value })}
                   />
                 </label>
-              </>
-            )}
+            </>
             <div className="modal-buttons">
               <button onClick={handleAddOrEditItem}>{isEditing ? 'Save Changes' : 'Add'}</button>
               <button onClick={resetForm}>Cancel</button>

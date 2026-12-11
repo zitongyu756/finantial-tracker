@@ -6,7 +6,8 @@ import { body, validationResult } from 'express-validator';
 const router = express.Router();
  
 import jwt from 'jsonwebtoken'; //for JWT generato
-import { authenticateToken } from './middleware/auth.js';
+import { authenticateToken, tokenBlacklist } from './middleware/auth.js';
+import { ensurePersonalBudget } from './utils/budgetSpaces.js';
  
 /* ======================= Sign-Up Route ======================= */
 router.post(
@@ -59,6 +60,7 @@ router.post(
       });
  
       await newUser.save();
+      await ensurePersonalBudget(newUser._id); // every user gets exactly one default Personal Budget
       console.log('Signup Plaintext Password:', password);
       //console.log('Signup Hashed Password:', hashedPassword);
       res.status(201).json({ message: 'User registered successfully.' });
@@ -227,7 +229,7 @@ router.get('/protected', authenticateToken, (req, res) => {
  
 // POST route to log out a user
 router.post('/logout', (req, res) => {
-  const token = req.header('Authorization');
+  const token = req.header('Authorization')?.split(' ')[1];
   if (!token) {
     return res.status(400).json({ message: 'No token provided' });
   }

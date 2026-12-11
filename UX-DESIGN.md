@@ -33,29 +33,3 @@ All Accounts
 
 My Account
 ![Alt text](ux-design/Personal-Profile.png "My Accounts")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-- [app map & wireframe instructions](instructions-0a-app-map-wireframes.md).
-- [prototype instructions](instructions-0b-prototyping.md)

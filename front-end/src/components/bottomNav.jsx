@@ -10,12 +10,8 @@ function BottomNav() {
         <span>Home</span>
       </NavLink>
       <NavLink to="/balances" className="nav-item" activeclassname="active">
-        <img src="./bank.png" alt="Balances" />
-        <span>Balances</span>
-      </NavLink>
-      <NavLink to="/goal" className="nav-item" activeclassname="active">
-        <img src="./goals.png" alt="Goals" />
-        <span>Goals</span>
+        <img src="./bank.png" alt="Fixed Expenses" />
+        <span>Fixed Expenses</span>
       </NavLink>
     </nav>
   );

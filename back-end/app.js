@@ -6,7 +6,7 @@ import path from 'path';
 import mongoose from 'mongoose';
 import { body, query, validationResult } from 'express-validator';
 import jwt from 'jsonwebtoken';
-import { authenticateToken } from './middleware/auth.js';
+import { authenticateToken, tokenBlacklist } from './middleware/auth.js';
  
 //MOCK DATA
 import budgetLimits from './mocks/budgetLimits.js';
@@ -22,6 +22,15 @@ import bcrypt from 'bcrypt'; // Import bcrypt for hashing passwords
 import User from './models/User.js';
 import RecurringPayment from './models/RecurringPayment.js';
 import router from './userRoutes.js';
+import paymentRouter from './fixedPaymentRoutes.js';
+import PaymentOccurrence from './models/PaymentOccurrence.js';
+import BudgetSpace from './models/BudgetSpace.js';
+import budgetSpaceRouter from './budgetSpaceRoutes.js';
+import { BudgetSpaceError, ensurePersonalBudget, getOwnedSpace, inSpace, ensureLimitHistory, limitsForMonth } from './utils/budgetSpaces.js';
+import { PaymentError, cancelExpense, snapshotPastMonths } from './utils/paymentOccurrences.js';
+import { existsInMonth,
+  FREQUENCIES, parseDateOnly, formatDateOnly, normalizeFrequency, todayString, nextOccurrence, daysUntil, describeBill,
+} from './utils/schedule.js';
  
 // import BudgetGoal from './models/budgetGoal.js';
  
@@ -58,6 +67,8 @@ app.get('/', (req, res) => {
  
 // use the specialized routing files
 app.use('/user', router); // all requests for /user/* will be handled by the user router
+app.use('/api/budget-spaces', budgetSpaceRouter); // budget spaces: create, rename, archive, restore, delete
+app.use('/api/payment-occurrences', paymentRouter); // user-confirmed payments of fixed expenses
 /* ======================= Account Routes ======================= */
 // Route to get all accounts
 app.get('/api/accounts', authenticateToken, async (req, res) => {
@@ -327,8 +338,7 @@ app.put(
   authenticateToken,
   [
     body('accountId')
-      .notEmpty()
-      .withMessage('Account ID is required')
+      .optional({ values: 'falsy' })
       .isMongoId()
       .withMessage('Account ID must be a valid MongoDB ObjectId'),
     body('isUndo')
@@ -357,8 +367,9 @@ app.put(
         return res.status(404).json({ error: 'Debt or due date not found' });
       }
 
-      const account = user.accounts.id(accountId);
-      if (!account) {
+      // The account is optional; when given, its balance is adjusted as before.
+      const account = accountId ? user.accounts.id(accountId) : null;
+      if (accountId && !account) {
         return res.status(404).json({ error: 'Account not found' });
       }
 
@@ -368,16 +379,16 @@ app.put(
         if (!debt.dueDates[dateIndex].isPaid) {
           return res.status(400).json({ error: 'This due date is not marked as paid.' });
         }
-        account.amount += paymentAmount;
+        if (account) account.amount += paymentAmount;
         debt.dueDates[dateIndex].isPaid = false;
       } else {
         if (debt.dueDates[dateIndex].isPaid) {
           return res.status(400).json({ error: 'This due date is already marked as paid.' });
         }
-        if (account.amount < paymentAmount) {
+        if (account && account.amount < paymentAmount) {
           return res.status(400).json({ error: 'Insufficient funds in the account.' });
         }
-        account.amount -= paymentAmount;
+        if (account) account.amount -= paymentAmount;
         debt.dueDates[dateIndex].isPaid = true;
       }
 
@@ -558,6 +569,10 @@ app.post('/goals/:goalId/transactions', authenticateToken, async (req, res) => {
       if (!transaction) {
           return res.status(404).json({ message: 'Transaction not found' });
       }
+      // Savings goals belong to the Personal Budget: only its transactions can be linked.
+      if (transaction.budgetSpaceId && !(await BudgetSpace.exists({ _id: transaction.budgetSpaceId, userId, isDefault: true }))) {
+          return res.status(400).json({ message: 'Only Personal Budget transactions can be linked to a savings goal.' });
+      }
 
       goal.linkedTransactions.push({
           transactionId: transactionId,
@@ -654,26 +669,36 @@ app.delete('/goals/:goalId/unlink/:transactionId',authenticateToken,  async (req
       res.status(500).json({ error: error.message });
   }
 });
+// Turns a budget-space problem (not found, archived) into an HTTP response. Returns true if it handled one.
+const sendSpaceError = (res, error) => {
+  if (error instanceof BudgetSpaceError) {
+    res.status(error.status).json({ error: error.message });
+    return true;
+  }
+  return false;
+};
+
 /* ======================= Transaction Routes ======================= */
-// Route to get all transactions
+// Route to get a budget space's transactions: ?budgetSpaceId=... (default: the Personal Budget).
+// Always the logged-in user's data; a userId in the query is ignored.
 app.get('/api/transactions', authenticateToken, [
-  query('userId').isMongoId().withMessage('Invalid user ID'),
+  query('budgetSpaceId').optional().isMongoId().withMessage('Invalid budget ID'),
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
   }
 
-  const { userId } = req.query;
-
   try {
-    const user = await User.findById(userId).select('transactions');
+    const space = await getOwnedSpace(req.user.id, req.query.budgetSpaceId);
+    const user = await User.findById(req.user.id).select('transactions');
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    res.json(user.transactions || []);
+    res.json((user.transactions || []).filter((t) => inSpace(t, space)));
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error fetching transactions:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -685,42 +710,55 @@ app.post('/api/transactions', authenticateToken, [
   body('category').notEmpty().withMessage('Category is required'),
   body('amount').isFloat({ min: 0 }).withMessage('Amount must be a positive number'),
   body('date').isISO8601().toDate().withMessage('Invalid date format'),
-  body('accountId').isMongoId().withMessage('Invalid account ID'),
+  body('accountId').optional({ values: 'falsy' }).isMongoId().withMessage('Invalid account ID'),
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
   }
 
-  const { merchant, category, amount, date, userId, accountId } = req.body;
+  // Always the logged-in user; the transaction goes to the chosen budget space (default: Personal).
+  const userId = req.user.id;
+  const { merchant, category, amount, date, accountId, budgetSpaceId } = req.body;
 
   try {
+    const space = await getOwnedSpace(userId, budgetSpaceId, { write: true });
     const user = await User.findById(userId);
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const account = user.accounts.id(accountId);
-    if (!account) {
-      return res.status(404).json({ error: 'Account not found' });
+    // An account is optional. If one is supplied, keep its balance in sync.
+    let account = null;
+    if (accountId) {
+      account = user.accounts.id(accountId);
+      if (!account) {
+        return res.status(404).json({ error: 'Account not found' });
+      }
+      account.amount -= amount;
     }
 
-    account.amount -= amount;
+    // Store the calendar date at noon UTC so it shows as the same day in every timezone
+    // (the PUT route below already does this).
+    const transactionDate = new Date(date);
+    transactionDate.setUTCHours(12, 0, 0, 0);
 
     const newTransaction = {
       merchant,
       category,
       amount,
-      date: new Date(date),
-      accountId,
+      date: transactionDate,
+      budgetSpaceId: space._id,
       _id: new mongoose.Types.ObjectId(),
     };
+    if (account) newTransaction.accountId = accountId;
 
     user.transactions.push(newTransaction);
     await user.save();
 
-    res.status(201).json({ transaction: newTransaction, updatedAccount: account });
+    res.status(201).json({ transaction: newTransaction, ...(account && { updatedAccount: account }) });
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error adding transaction:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -729,7 +767,8 @@ app.post('/api/transactions', authenticateToken, [
 
 app.put('/api/transactions/:id', authenticateToken, async (req, res) => {
   const { id } = req.params;
-  const { merchant, category, amount, date, userId, accountId } = req.body;
+  const userId = req.user.id; // only the logged-in user's own transactions can be edited
+  const { merchant, category, amount, date, accountId } = req.body;
 
   try {
     const user = await User.findById(userId);
@@ -741,21 +780,26 @@ app.put('/api/transactions/:id', authenticateToken, async (req, res) => {
     if (!transaction) {
       return res.status(404).json({ error: 'Transaction not found.' });
     }
+    // The budget that holds it must be active (archived budgets are read-only).
+    await getOwnedSpace(userId, transaction.budgetSpaceId ? String(transaction.budgetSpaceId) : undefined, { write: true });
 
+    // Accounts are optional. A transaction keeps its existing account link (if it has one)
+    // unless the client explicitly supplies a different accountId.
     const originalAccountId = transaction.accountId;
     const originalAmount = transaction.amount;
-    const originalAccount = user.accounts.id(originalAccountId);
-    const targetAccount = user.accounts.id(accountId);
+    const newAmount = amount !== undefined ? parseFloat(amount) : originalAmount;
+    const newAccountId = accountId || originalAccountId;
 
-    if (!originalAccount || !targetAccount) {
-      return res.status(404).json({ error: 'One or more accounts not found.' });
+    if (accountId && !user.accounts.id(accountId)) {
+      return res.status(404).json({ error: 'Account not found.' });
     }
 
-    if (originalAccountId !== accountId) {
-      originalAccount.amount += originalAmount;
-    }
+    const originalAccount = originalAccountId ? user.accounts.id(originalAccountId) : null;
+    const targetAccount = newAccountId ? user.accounts.id(newAccountId) : null;
 
-    targetAccount.amount -= parseFloat(amount);
+    // Refund the old amount, then charge the new one (a no-op for transactions without an account).
+    if (originalAccount) originalAccount.amount += originalAmount;
+    if (targetAccount) targetAccount.amount -= newAmount;
 
     if (merchant) transaction.merchant = merchant;
     if (category) transaction.category = category;
@@ -772,10 +816,11 @@ app.put('/api/transactions/:id', authenticateToken, async (req, res) => {
     res.status(200).json({
       transaction,
       updatedAccounts: [originalAccount, targetAccount].filter((acc, index, self) =>
-        index === self.findIndex(a => a._id.toString() === acc._id.toString())
+        acc && index === self.findIndex(a => a && a._id.toString() === acc._id.toString())
       ),
     });
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error updating transaction:', error);
     res.status(500).json({ error: 'Internal server error', details: error.message });
   }
@@ -783,13 +828,9 @@ app.put('/api/transactions/:id', authenticateToken, async (req, res) => {
 
  
 // Route to delete a transaction by ID
-app.delete('/api/transactions/:id', async (req, res) => {
+app.delete('/api/transactions/:id', authenticateToken, async (req, res) => {
   const { id } = req.params; 
-  const { userId } = req.body;
- 
-  if (!userId) {
-    return res.status(400).json({ error: 'User ID is required.' });
-  }
+  const userId = req.user.id; // only the logged-in user's own transactions can be deleted
  
   try {
     const user = await User.findById(userId);
@@ -803,11 +844,18 @@ app.delete('/api/transactions/:id', async (req, res) => {
     if (transactionIndex === -1) {
       return res.status(404).json({ error: 'Transaction not found.' });
     }
-    user.transactions.splice(transactionIndex, 1);
+    // The budget that holds it must be active (archived budgets are read-only).
+    const target = user.transactions[transactionIndex];
+    await getOwnedSpace(userId, target.budgetSpaceId ? String(target.budgetSpaceId) : undefined, { write: true });
+    const [removed] = user.transactions.splice(transactionIndex, 1);
+    // Transactions created before accounts became optional may be linked to one; refund it.
+    const linkedAccount = removed.accountId ? user.accounts.id(removed.accountId) : null;
+    if (linkedAccount) linkedAccount.amount += removed.amount;
     await user.save();
  
     res.status(200).json({ message: 'Transaction deleted successfully.' });
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error deleting transaction:', error);
     res.status(500).json({ error: 'Internal server error.' });
   }
@@ -815,7 +863,18 @@ app.delete('/api/transactions/:id', async (req, res) => {
  
 /* ======================= Recurring Payments Routes ======================= */
  
-app.get('/api/recurringbills', authenticateToken, async (req, res) => {
+// Optional query: ?year=2026&month=12 adds each bill's due dates inside that calendar month
+// (`occurrences`); ?today=YYYY-MM-DD (the client's local date) is used for `nextDue`.
+app.get('/api/recurringbills', authenticateToken, [
+  query('year').optional().isInt({ min: 1900, max: 2200 }).withMessage('Invalid year.'),
+  query('month').optional().isInt({ min: 1, max: 12 }).withMessage('Invalid month.'),
+  query('today').optional().custom((v) => !!parseDateOnly(v)).withMessage('Invalid date.'),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ errors: errors.array() });
+  }
+
   const userId = req.user.id;
   if (!userId) {
     return res.status(400).json({ error: 'User ID is required' });
@@ -824,14 +883,17 @@ app.get('/api/recurringbills', authenticateToken, async (req, res) => {
   try {
     console.log('Fetching recurring bills for user ID:', userId);
     const userRecurringBills = await RecurringPayment.find({ userId: userId });
+
+    const hasMonth = req.query.year !== undefined && req.query.month !== undefined;
+    const options = {
+      today: req.query.today || todayString(),
+      ...(hasMonth && { year: parseInt(req.query.year, 10), month: parseInt(req.query.month, 10) - 1 }),
+    };
  
-    if (!userRecurringBills || userRecurringBills.length === 0) {
-      return res
-        .status(404)
-        .json({ message: 'No recurring bills found for the user.' });
-    }
- 
-    res.status(200).json(userRecurringBills);
+    // No bills is a normal state (e.g. a new user), not an error: return an empty list.
+    // With a month, only expenses that existed by then (created in or before that month) are listed.
+    const visible = hasMonth ? userRecurringBills.filter((bill) => existsInMonth(bill, options.year, options.month)) : userRecurringBills;
+    res.status(200).json(visible.map((bill) => describeBill(bill, options)));
   } catch (error) {
     console.error('Error fetching recurring bills:', error);
     res.status(500).json({ message: error.message });
@@ -858,6 +920,15 @@ app.put(
       .optional()
       .isInt({ min: 1, max: 31 })
       .withMessage('Due date must be between 1 and 31'),
+    body('frequency')
+      .optional({ values: 'falsy' })
+      .isIn(FREQUENCIES)
+      .withMessage(`Frequency must be one of: ${FREQUENCIES.join(', ')}`),
+    body('startDate')
+      .optional({ values: 'falsy' })
+      .custom((v) => !!parseDateOnly(v))
+      .withMessage('Start date must be a valid date (YYYY-MM-DD)'),
+    query('today').optional().custom((v) => !!parseDateOnly(v)).withMessage('Invalid date.'),
   ],
   async (req, res) => {
     const userId = req.user.id; 
@@ -877,13 +948,26 @@ app.put(
       if (!recurringBill) {
         return res.status(404).json({ message: 'Recurring bill not found' });
       }
+      // Keep earlier months as they were before this edit changes the amount, name or schedule.
+      await snapshotPastMonths(recurringBill, req.query.today || todayString());
  
       const updatedFields = {
         name: req.body.name || recurringBill.name,
         category: req.body.category || recurringBill.category,
         amount: req.body.amount || recurringBill.amount,
         dueDate: req.body.dueDate || recurringBill.dueDate,
+        frequency: req.body.frequency || recurringBill.frequency,
       };
+
+      // The start date is the source of truth for the schedule; `dueDate` (day of month) follows it.
+      // Only legacy bills (no start date) are still driven by `dueDate` alone.
+      const start = req.body.startDate ? parseDateOnly(req.body.startDate) : null;
+      if (start) {
+        updatedFields.startDate = new Date(Date.UTC(start.y, start.m, start.d, 12));
+        updatedFields.dueDate = start.d;
+      } else if (recurringBill.startDate) {
+        updatedFields.dueDate = recurringBill.dueDate;
+      }
  
       Object.assign(recurringBill, updatedFields);
       await recurringBill.save();
@@ -896,14 +980,24 @@ app.put(
 );
  
 const validateRecurringBill = [
-  body('userId').isMongoId().withMessage('Invalid user ID.'),
-  body('accountId').isMongoId().withMessage('Invalid account ID.'),
+  body('accountId').optional({ values: 'falsy' }).isMongoId().withMessage('Invalid account ID.'),
   body('name').notEmpty().withMessage('Name is required.'),
   body('category').notEmpty().withMessage('Category is required.'),
   body('amount').isFloat({ min: 0 }).withMessage('Amount must be positive.'),
+  // A bill needs a start date (new) or a day of the month (legacy clients).
   body('dueDate')
+    .optional({ values: 'falsy' })
     .isInt({ min: 1, max: 31 })
     .withMessage('Due date must be between 1 and 31.'),
+  body('startDate')
+    .optional({ values: 'falsy' })
+    .custom((v) => !!parseDateOnly(v))
+    .withMessage('Start date must be a valid date (YYYY-MM-DD).'),
+  body('frequency')
+    .optional({ values: 'falsy' })
+    .isIn(FREQUENCIES)
+    .withMessage(`Frequency must be one of: ${FREQUENCIES.join(', ')}.`),
+  body().custom((b) => !!(b.startDate || b.dueDate)).withMessage('A start date is required.'),
 ];
  
 app.post(
@@ -917,8 +1011,17 @@ app.post(
         return res.status(400).json({ errors: errors.array() });
       }
  
-      const { userId, accountId, name, category, amount, dueDate } = req.body;
+      // Always the logged-in user: a userId in the request body is ignored, so nobody can
+      // create expenses for someone else.
+      const userId = req.user.id;
+      const { accountId, name, category, amount, dueDate, frequency, startDate, budgetSpaceId } = req.body;
       console.log('Received request body:', req.body);
+
+      // Fixed expenses belong to the Personal Budget only. A request naming any other budget is refused.
+      const personal = await ensurePersonalBudget(userId);
+      if (budgetSpaceId && String(budgetSpaceId) !== String(personal._id)) {
+        return res.status(400).json({ error: 'Fixed expenses can only belong to your Personal Budget.' });
+      }
  
       const user = await User.findById(userId);
       if (!user) {
@@ -927,22 +1030,31 @@ app.post(
           .json({ error: `User with ID ${userId} not found.` });
       }
  
-      const account = user.accounts.find(
-        (acc) => acc._id.toString() === accountId
-      );
-      if (!account) {
-        return res.status(404).json({
-          error: `Account with ID ${accountId} not found for user ${userId}.`,
-        });
+      const start = startDate ? parseDateOnly(startDate) : null;
+
+      if (accountId) {
+        const account = user.accounts.find(
+          (acc) => acc._id.toString() === accountId
+        );
+        if (!account) {
+          return res.status(404).json({
+            error: `Account with ID ${accountId} not found for user ${userId}.`,
+          });
+        }
       }
  
       const newPayment = new RecurringPayment({
         userId,
-        accountId,
+        budgetSpaceId: personal._id,
+        ...(accountId && { accountId }),
         name,
         category,
         amount,
-        dueDate,
+        frequency: frequency || 'monthly',
+        ...(start && { startDate: new Date(Date.UTC(start.y, start.m, start.d, 12)) }),
+        dueDate: start ? start.d : dueDate,
+        // The client's local date, so the creation month is the one the user was in.
+        ...(parseDateOnly(req.body.today) && { createdAt: new Date(Date.UTC(parseDateOnly(req.body.today).y, parseDateOnly(req.body.today).m, parseDateOnly(req.body.today).d, 12)) }),
       });
  
       await newPayment.save();
@@ -955,69 +1067,97 @@ app.post(
     }
   }
 );
-app.delete('/api/recurringbills/:id', authenticateToken, async (req, res) => {
+// Cancel a fixed expense: owner only. Deletes the expense and its unpaid payments from the
+// current month on; confirmed payments and their transactions are kept.
+app.delete('/api/recurringbills/:id', authenticateToken, [
+  query('today').optional().custom((v) => !!parseDateOnly(v)).withMessage('Invalid date.'),
+], async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ message: 'Recurring bill not found' });
+  }
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ errors: errors.array() });
+  }
+
   try {
-    const { id } = req.params;
-    const result = await RecurringPayment.findByIdAndDelete(id);
- 
-    if (!result) {
-      return res.status(404).json({ message: 'Recurring bill not found' });
-    }
- 
-    res.status(200).json({ message: 'Recurring bill deleted successfully' });
+    const { removedOccurrences } = await cancelExpense({
+      userId: req.user.id,
+      recurringPaymentId: req.params.id,
+      today: req.query.today || todayString(),
+    });
+    res.status(200).json({ message: 'Recurring bill deleted successfully', removedOccurrences });
   } catch (error) {
+    if (error instanceof PaymentError) {
+      return res.status(error.status).json({ message: 'Recurring bill not found' });
+    }
     console.error('Error deleting recurring bill:', error);
     res.status(500).json({ message: 'Internal server error' });
   }
 });
  
 /* ======================= Budget Limits Routes ======================= */
+// Budget limits of one budget space: ?budgetSpaceId=... (default: the Personal Budget).
+// ?month=YYYY-MM (a PAST month, with ?today=YYYY-MM-DD the client's local date) returns the limits that were in
+// force in that month; if none were recorded then, `available` is false (nothing is invented).
 app.get('/api/budget-limits', authenticateToken, [
-  query('userId').isMongoId().withMessage('Invalid user ID'),
+  query('budgetSpaceId').optional().isMongoId().withMessage('Invalid budget ID'),
+  query('month').optional().matches(/^\d{4}-(0[1-9]|1[0-2])$/).withMessage('Invalid month'),
+  query('today').optional().custom((v) => !!parseDateOnly(v)).withMessage('Invalid date.'),
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
   }
 
-  const { userId } = req.query;
-
   try {
-    const user = await User.findById(userId).select('budgetLimits');
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    const space = await getOwnedSpace(req.user.id, req.query.budgetSpaceId);
+    const currentMonth = (req.query.today || todayString()).slice(0, 7);
+    await ensureLimitHistory(space, currentMonth);
+    const { month } = req.query;
+    if (month && month < currentMonth) {
+      return res.json({ ...limitsForMonth(space, month), month });
     }
-
-    res.json(user.budgetLimits);
+    res.json({
+      monthlyLimit: space.budgetLimits?.monthlyLimit || 0,
+      categories: (space.budgetLimits?.categories || []).map((c) => ({ name: c.name, limit: c.limit })),
+      available: true,
+    });
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error fetching budget limits:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
+// Saving applies from the current month on; earlier months keep the limits they had.
 app.post('/api/budget-limits', authenticateToken, [
-  body('userId').isMongoId().withMessage('Invalid user ID'),
+  body('budgetSpaceId').optional().isMongoId().withMessage('Invalid budget ID'),
   body('monthlyLimit').isFloat({ min: 0 }).withMessage('Monthly limit must be a positive number'),
   body('categories').isArray().withMessage('Categories must be an array'),
+  body('today').optional().custom((v) => !!parseDateOnly(v)).withMessage('Invalid date.'),
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
   }
 
-  const { userId, monthlyLimit, categories } = req.body;
+  const { monthlyLimit, categories, budgetSpaceId } = req.body;
 
   try {
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-
-    user.budgetLimits = { monthlyLimit, categories };
-    await user.save();
+    const space = await getOwnedSpace(req.user.id, budgetSpaceId, { write: true });
+    const currentMonth = (req.body.today || todayString()).slice(0, 7);
+    await ensureLimitHistory(space, currentMonth); // keep the previous limits as history before replacing them
+    space.budgetLimits = { monthlyLimit, categories };
+    space.limitHistory = [
+      ...space.limitHistory.filter((entry) => entry.month !== currentMonth),
+      { month: currentMonth, monthlyLimit, categories },
+    ].sort((a, b) => a.month.localeCompare(b.month));
+    await space.save();
 
     res.status(200).json({ message: 'Budget limits updated successfully.' });
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error updating budget limits:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -1025,85 +1165,87 @@ app.post('/api/budget-limits', authenticateToken, [
 
  
 /* ======================= Notification Routes ======================= */
-// Route to get notifications
-app.get('/api/notifications', authenticateToken, async (req, res) => {
+// Personal Budget notifications (fixed expenses belong to the Personal Budget only).
+//  - subscriptions: every active subscription (a fixed expense in the "Subscription" category) with its
+//    amount, frequency and next unpaid payment date;
+//  - upcomingBills: other fixed expenses whose next unpaid payment is due in 1-5 days. A payment due
+//    TODAY is not "upcoming": it is handled by the Paid / Not Paid confirmation reminder.
+// A subscription is listed once, under subscriptions, so nothing is reminded twice.
+// Optional ?today=YYYY-MM-DD is the client's local date (default: the server's date).
+app.get('/api/notifications', authenticateToken, [
+  query('today').optional().custom((v) => !!parseDateOnly(v)).withMessage('Invalid date.'),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ errors: errors.array() });
+  }
   const userId = req.user.id;
 
   try {
-    const user = await User.findById(userId).select('budgetLimits');
+    const user = await User.findById(userId).select('_id');
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
+    await ensurePersonalBudget(userId);
     const recurringPayments = await RecurringPayment.find({ userId });
+    const today = req.query.today || todayString();
 
-    const filterDueWithinNextDays = (dueDate) => {
-      const today = new Date();
-      const currentDay = today.getDate();
-      const currentMonth = today.getMonth();
-      const currentYear = today.getFullYear();
+    // Payments the user already confirmed are skipped when looking for the next payment.
+    const paid = await PaymentOccurrence.find({
+      userId,
+      status: 'paid',
+      recurringPaymentId: { $in: recurringPayments.map((p) => p._id) },
+      dueDate: { $gte: today },
+    }).select('recurringPaymentId dueDate');
+    const paidKeys = new Set(paid.map((o) => `${o.recurringPaymentId}:${o.dueDate}`));
 
-      let nextDueDate = new Date(currentYear, currentMonth, dueDate);
-      if (currentDay > dueDate) {
-        nextDueDate.setMonth(nextDueDate.getMonth() + 1);
+    const nextUnpaid = (payment) => {
+      let from = today;
+      for (let i = 0; i < 400; i += 1) { // a daily bill can have many consecutive paid days
+        const due = nextOccurrence(payment, from);
+        if (!due) return null;
+        if (!paidKeys.has(`${payment._id}:${due}`)) return due;
+        const d = parseDateOnly(due);
+        from = formatDateOnly({ y: d.y, m: d.m, d: d.d + 1 });
       }
-
-      const diffTime = nextDueDate - today;
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-      return diffDays <= 5 && diffDays >= 0; 
+      return null;
     };
+    const view = (payment, dueDate) => ({
+      id: String(payment._id),
+      name: payment.name,
+      amount: payment.amount,
+      frequency: normalizeFrequency(payment.frequency),
+      nextDue: dueDate,
+      daysUntilDue: daysUntil(today, dueDate),
+    });
 
-    const subscriptions = recurringPayments
-      .filter(payment => payment.category.toLowerCase() === 'subscription' && filterDueWithinNextDays(payment.dueDate))
-      .map(payment => ({
-        name: payment.name,
-        daysUntilDue: calculateDaysUntilDue(payment.dueDate),
-      }));
+    const subscriptions = [];
+    const upcomingBills = [];
+    recurringPayments.forEach((payment) => {
+      const dueDate = nextUnpaid(payment);
+      if (!dueDate) return;
+      if (String(payment.category).toLowerCase() === 'subscription') {
+        subscriptions.push(view(payment, dueDate));
+      } else {
+        const item = view(payment, dueDate);
+        if (item.daysUntilDue >= 1 && item.daysUntilDue <= 5) upcomingBills.push(item);
+      }
+    });
+    const byDate = (a, b) => a.nextDue.localeCompare(b.nextDue) || a.name.localeCompare(b.name);
 
-    const upcomingBills = recurringPayments
-      .filter(payment => payment.category.toLowerCase() !== 'subscription' && filterDueWithinNextDays(payment.dueDate))
-      .map(payment => ({
-        name: payment.name,
-        daysUntilDue: calculateDaysUntilDue(payment.dueDate),
-      }));
-
-    const notifications = {
-      budgetLimits: user.budgetLimits.categories
-        .filter(category => category.limit > 0 && category.limit < category.spent)
-        .map(category => ({
-          name: category.name,
-          spent: category.spent,
-          limit: category.limit,
-        })),
-      subscriptions,
-      upcomingBills,
-    };
-
-    res.status(200).json(notifications);
+    res.status(200).json({
+      subscriptions: subscriptions.sort(byDate),
+      upcomingBills: upcomingBills.sort(byDate),
+    });
   } catch (error) {
     console.error('Error fetching notifications:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
 
-const calculateDaysUntilDue = (dueDate) => {
-  const today = new Date();
-  const currentDay = today.getDate();
-  const currentMonth = today.getMonth();
-  const currentYear = today.getFullYear();
-
-  let nextDueDate = new Date(currentYear, currentMonth, dueDate);
-  if (currentDay > dueDate) {
-    nextDueDate.setMonth(nextDueDate.getMonth() + 1);
-  }
-
-  const diffTime = nextDueDate - today;
-  return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-};
-
- 
 // POST route for logout
 app.post('/api/logout', (req, res) => {
-  const token = req.header('Authorization');
+  const token = req.header('Authorization')?.split(' ')[1];
   if (!token) {
     return res.status(400).json({ message: 'No token provided' });
   }
@@ -1112,17 +1254,19 @@ app.post('/api/logout', (req, res) => {
 });
 
 /* ======================= Categories Routes ======================= */
-app.get('/api/categories', authenticateToken, async (req, res) => {
+// Categories of one budget space: ?budgetSpaceId=... (default: the Personal Budget). Never shared between spaces.
+app.get('/api/categories', authenticateToken, [
+  query('budgetSpaceId').optional().isMongoId().withMessage('Invalid budget ID'),
+], async (req, res) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ errors: errors.array() });
+  }
   try {
-    const userId = req.user.id;
-
-    const user = await User.findById(userId).select('categories');
-    if (!user) {
-      return res.status(404).json({ error: 'User not found.' });
-    }
-
-    res.status(200).json(user.categories || []);
+    const space = await getOwnedSpace(req.user.id, req.query.budgetSpaceId);
+    res.status(200).json((space.categories || []).map((c) => ({ _id: c._id, name: c.name })));
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error fetching categories:', error.message);
     res.status(500).json({ error: 'Internal server error.' });
   }
@@ -1130,29 +1274,26 @@ app.get('/api/categories', authenticateToken, async (req, res) => {
 
 app.post('/api/categories', authenticateToken, [
   body('name').notEmpty().withMessage('Category name is required'),
+  body('budgetSpaceId').optional().isMongoId().withMessage('Invalid budget ID'),
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
   }
 
-  const { name } = req.body;
+  const { name, budgetSpaceId } = req.body;
 
   try {
-    const userId = req.user.id;
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found.' });
-    }
-
-    if (user.categories.some(category => category.name === name)) {
+    const space = await getOwnedSpace(req.user.id, budgetSpaceId, { write: true });
+    if (space.categories.some(category => category.name === name)) {
       return res.status(400).json({ error: 'Category already exists.' });
     }
 
-    user.categories.push({ name });
-    await user.save();
+    space.categories.push({ name });
+    await space.save();
     res.status(201).json({ name, message: 'Category added successfully.' });
   } catch (error) {
+    if (sendSpaceError(res, error)) return;
     console.error('Error adding category:', error.message);
     res.status(500).json({ error: 'Internal server error.' });
   }

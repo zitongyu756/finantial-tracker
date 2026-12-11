@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
  
-let tokenBlacklist = []; // Blacklist for logout functionality
+export const tokenBlacklist = []; // Blacklist for logout functionality
  
 export const authenticateToken = (req, res, next) => {
   const token = req.header('Authorization')?.split(' ')[1];

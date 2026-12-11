@@ -23,7 +23,6 @@ function SideNavBar({ isLoggedIn, handleLogout }) {
       <div className={`side-nav ${isMenuOpen ? 'open' : ''}`}>
         <nav>
           <Link to="/me" onClick={toggleMenu}>My Account</Link>
-          <Link to="/recurringPayments" onClick={(toggleMenu)}>Recurring Payments</Link>
           <button onClick={() => { toggleMenu(); handleLogout(); }}>Logout</button>
         </nav>
       </div>

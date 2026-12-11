@@ -1,0 +1,56 @@
+/* Budget selector, New Budget and Manage Budgets. Modals reuse the app's .modal styles (SetBudget.css). */
+.budget-switch-btn {
+  background: none;
+  border: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 10px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.budget-selector { position: relative; display: inline-block; }
+.budget-selector-menu {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 220px;
+  margin: 6px 0 0;
+  padding: 4px 0;
+  list-style: none;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  z-index: 200;
+  text-align: left;
+}
+.budget-selector-menu li { padding: 10px 14px; cursor: pointer; color: #333; font-size: 15px; }
+.budget-selector-menu li:hover { background: #eef4ff; }
+.budget-selector-menu li.active { font-weight: bold; }
+.budget-selector-menu li.menu-divider { border-top: 1px solid #e0e0e0; margin-top: 4px; padding: 0; cursor: default; }
+.budget-selector-menu li.menu-divider:hover { background: none; }
+.budget-type-tag { font-size: 11px; color: #777; margin-left: 6px; }
+.budget-readonly-banner { margin: 10px 20px; padding: 8px 12px; background: #eceff1; border-radius: 6px; font-size: 14px; text-align: center; color: #455a64; }
+
+.budget-modal-field { display: block; text-align: left; margin-bottom: 12px; }
+.budget-modal-field input[type="text"], .budget-modal-field input[type="date"], .budget-modal-field select {
+  width: 100%; padding: 8px; margin-top: 4px; border: 1px solid #ccc; border-radius: 4px; font-size: 1rem; box-sizing: border-box;
+}
+.budget-modal-hint { font-size: 13px; color: #666; text-align: left; margin: -6px 0 12px; }
+
+.manage-budgets-list { list-style: none; padding: 0; margin: 0 0 12px; text-align: left; }
+.manage-budgets-list li { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid #eee; flex-wrap: wrap; }
+.manage-budgets-list .space-name { flex: 1; min-width: 120px; word-break: break-word; }
+.manage-budgets-list input[type="text"] { flex: 1; min-width: 120px; padding: 6px; border: 1px solid #ccc; border-radius: 4px; }
+.manage-budgets-list button, .modal-actions button { padding: 5px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font-size: 0.85rem; }
+.manage-budgets-list .space-meta { font-size: 12px; color: #777; }
+.modal-content .modal-section-title { text-align: left; font-size: 1rem; margin: 14px 0 4px; color: #333; }
+
+.month-selector { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 8px 0 0; flex-wrap: wrap; }
+.month-selector button { border: 1px solid #ccc; background: #fff; border-radius: 6px; cursor: pointer; padding: 2px 10px; font-size: 1rem; }
+.month-selector button:disabled { opacity: 0.4; cursor: default; }
+.month-selector .month-selector-today { font-size: 0.8rem; padding: 3px 10px; }
+.month-selector-label { min-width: 130px; text-align: center; font-weight: bold; }

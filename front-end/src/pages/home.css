@@ -280,3 +280,132 @@ h2 {
     -webkit-overflow-scrolling: touch;
   }
 }
+
+/* Monthly Spending Overview */
+/* More specific than Goal.css's global .progress-bar rule, which would otherwise keep the bar blue. */
+.budget-overview .progress-bar.over-limit {
+  background-color: #f44336;
+}
+
+.overview-muted {
+  margin: 4px 0;
+  color: #777;
+  font-size: 0.85em;
+}
+
+.overview-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 12px 0;
+  padding: 10px 0;
+  border-bottom: 1px solid #e0e0e0;
+  font-size: 1.05em;
+}
+
+.overview-total.planned {
+  margin-bottom: 0;
+  border-top: 1px solid #e0e0e0;
+  border-bottom: none;
+}
+
+.overview-block {
+  margin: 14px 0;
+}
+
+.overview-block h3 {
+  margin: 0 0 8px;
+  font-size: 1em;
+}
+
+.overview-over {
+  color: #f44336;
+  font-weight: bold;
+}
+
+.fixed-bill-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.fixed-bill-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid #e0e0e0;
+  font-size: 0.9em;
+}
+
+.fixed-bill-item:last-child {
+  border-bottom: none;
+}
+
+.fixed-bill-name {
+  flex: 2;
+  font-weight: bold;
+}
+
+.fixed-bill-due {
+  flex: 1.5;
+  color: #777;
+}
+
+.fixed-bill-amount {
+  flex: 1.2;
+  text-align: right;
+}
+
+.fixed-bill-status {
+  flex: 1.2;
+  text-align: center;
+  padding: 2px 6px;
+  border-radius: 10px;
+  font-size: 0.8em;
+}
+
+.fixed-bill-status.paid {
+  background-color: #e3f4e4;
+  color: #2e7d32;
+}
+
+.fixed-bill-status.partial {
+  background-color: #e3ecff;
+  color: #2a52be;
+}
+
+.fixed-bill-status.scheduled {
+  background-color: #fff3cd;
+  color: #8a6d00;
+}
+
+.overview-plan-note {
+  text-align: right;
+}
+
+/* Fixed-expense payment confirmation (Notifications + Fixed Monthly Expenses) */
+.notifications .payment-reminders { margin-bottom: 10px; }
+.notifications .payment-reminder { background-color: #fff3cd; border-left: 4px solid #f0ad4e; }
+.reminder-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.reminder-actions button { padding: 6px 12px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; font-size: 0.9rem; }
+
+.reminder-actions button:first-child { background: #4caf50; border-color: #4caf50; color: #fff; }
+.reminder-actions button:disabled { opacity: 0.6; cursor: default; }
+.danger-button { background: #f44336 !important; border-color: #f44336 !important; color: #fff !important; }
+.fixed-bill-status.dueToday { background: #fff3cd; color: #8a6d00; }
+.fixed-bill-status.overdue { background: #fdecea; color: #c62828; }
+.fixed-bill-status.partial.overdue { background: #fdecea; color: #c62828; }
+.fixed-bill-status.partial.dueToday { background: #fff3cd; color: #8a6d00; }
+.modal-actions { display: flex; justify-content: center; gap: 10px; margin-top: 15px; }
+.modal-actions button { padding: 8px 16px; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; }
+
+/* View Breakdown table */
+.breakdown-summary { margin: 8px 0; font-size: 0.9rem; }
+.breakdown-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-bottom: 8px; }
+.breakdown-table th, .breakdown-table td { padding: 6px 4px; text-align: right; border-bottom: 1px solid #e0e0e0; }
+.breakdown-table th:first-child, .breakdown-table td:first-child { text-align: left; }
+.breakdown-table tr.over-budget { background: #fdecea; color: #c62828; font-weight: bold; }
+.breakdown-over { display: block; font-size: 0.75rem; font-weight: normal; }
+
+.notifications-empty { margin: 8px 0 0; color: #555; }

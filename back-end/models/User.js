@@ -37,7 +37,11 @@ const userSchema = new mongoose.Schema({
         category: { type: String, required: true },
         amount: { type: Number, required: true },
         date: { type: Date, required: true },
-        accountId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: 'Account' }
+        accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'Account' }, // optional: expenses no longer need an account
+        // Set when the transaction was generated from a recurring bill (fixed expense).
+        recurringPaymentId: { type: mongoose.Schema.Types.ObjectId, ref: 'RecurringPayment' },
+        // The budget space this transaction belongs to (see models/BudgetSpace.js). Missing = Personal Budget.
+        budgetSpaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'BudgetSpace' },
       },
     ],
     goals: [
@@ -67,11 +71,19 @@ const userSchema = new mongoose.Schema({
       ],
       other: { type: Number, default: 0 },
     },
-    categories: [
-      {
-                    name: { type: String, required: true, unique: true }, 
+    categories: {
+      type: [
+        {
+          name: { type: String, required: true },
+        },
+      ],
+      // Names must be unique within a single user's list (not across all users).
+      validate: {
+        validator: (list) =>
+          new Set(list.map((c) => c.name)).size === list.length,
+        message: 'Category names must be unique per user.',
       },
-    ],  
+    },
 
 });
 

@@ -1,14 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import './RecurringPayments.css';
 import axios from 'axios';
+import { FREQUENCY_OPTIONS, frequencyLabel } from '../utils/frequency';
+import { todayLocal, formatDueDate, startDateForLegacyBill } from '../utils/date';
+import { occurrenceState } from '../utils/budget';
+import { fetchMonthOccurrences, markUnpaid, confirmPaid } from '../utils/paymentApi';
+import MonthSelector from '../components/MonthSelector';
+import { useBudgetSpace } from '../context/BudgetSpaceContext';
 
 function RecurringPayments() {
+  const { personal, monthDate } = useBudgetSpace(); // fixed expenses always belong to the Personal Budget; the month is the one selected
   const [payments, setPayments] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [occurrences, setOccurrences] = useState([]); // this month's individual payments
+  const [busyKey, setBusyKey] = useState(null);
   const [showModal, setShowModal] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [currentPaymentIndex, setCurrentPaymentIndex] = useState(null);
-  const [accounts, setAccounts] = useState([]);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -17,14 +25,31 @@ function RecurringPayments() {
 
   const BASE_URL = process.env.REACT_APP_SERVER_HOSTNAME;
 
-  const [newPayment, setNewPayment] = useState({
+  const emptyPayment = () => ({
     userId: userId || '',
-    accountId: '',
     name: '',
     category: '',
     amount: '',
-    dueDate: '',
+    frequency: 'monthly',
+    startDate: todayLocal(),
   });
+
+  const [newPayment, setNewPayment] = useState(emptyPayment);
+
+  // Always reload from the server after a change so the due dates shown are the computed ones.
+  const loadPayments = useCallback(async () => {
+    try {
+      const response = await axios.get(`${BASE_URL}/api/recurringbills/`, {
+        headers: { Authorization: `Bearer ${token}` },
+        params: { year: monthDate.getFullYear(), month: monthDate.getMonth() + 1, today: todayLocal() }, // the selected month
+      });
+      setPayments(response.data || []);
+      setOccurrences(await fetchMonthOccurrences(monthDate, todayLocal())); // the selected month's payments, with their saved state
+    } catch (error) {
+      console.error('Failed to fetch recurring bills:', error);
+      setError('Unable to fetch recurring payments.');
+    }
+  }, [BASE_URL, token, monthDate]);
 
   useEffect(() => {
     if (!token) {
@@ -32,29 +57,6 @@ function RecurringPayments() {
       return;
     }
 
-    const fetchPayments = async () => {
-      try {
-        const response = await axios.get(`${BASE_URL}/api/recurringbills/`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        setPayments(response.data || []);
-      } catch (error) {
-        console.error('Failed to fetch recurring bills:', error);
-        setError('Unable to fetch recurring payments.');
-      }
-    };
-
-    const fetchAccounts = async () => {
-      try {
-        const response = await axios.get(`${BASE_URL}/api/accounts`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        setAccounts(response.data || []);
-      } catch (err) {
-        console.error('Failed to fetch accounts:', err);
-        setError('Unable to fetch bank accounts.');
-      }
-    };
     const fetchCategories = async () => {
       try {
         const response = await axios.get(`${BASE_URL}/api/categories`, {
@@ -67,10 +69,9 @@ function RecurringPayments() {
       }
     };
 
-    fetchPayments();
-    fetchAccounts();
+    loadPayments();
     fetchCategories();
-  }, [token]);
+  }, [token, loadPayments]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -78,14 +79,7 @@ function RecurringPayments() {
   };
 
   const resetForm = () => {
-    setNewPayment({
-      userId: userId || '',
-      accountId: '',
-      name: '',
-      category: '',
-      amount: '',
-      dueDate: '',
-    });
+    setNewPayment(emptyPayment());
     setShowModal(false);
     setIsEditing(false);
     setCurrentPaymentIndex(null);
@@ -98,30 +92,27 @@ function RecurringPayments() {
 
     try {
       if (!token) throw new Error('User not authenticated.');
-      if (!newPayment.name || !newPayment.category || !newPayment.amount) {
+      if (!newPayment.name || !newPayment.category || !newPayment.amount || !newPayment.startDate) {
         setErrorMessage('All fields are required.');
         return;
       }
 
+      const body = {
+        name: newPayment.name,
+        category: newPayment.category,
+        amount: newPayment.amount,
+        frequency: newPayment.frequency,
+        startDate: newPayment.startDate,
+      };
+      const headers = { Authorization: `Bearer ${token}` };
+
       let response;
       if (isEditing && currentPaymentIndex !== null) {
-        const updatedPayment = { ...newPayment };
-        response = await axios.put(
-          `${BASE_URL}/api/recurringbills/${updatedPayment._id}`,
-          updatedPayment,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        const updatedPayments = [...payments];
-        updatedPayments[currentPaymentIndex] = response.data;
-        setPayments(updatedPayments);
+        response = await axios.put(`${BASE_URL}/api/recurringbills/${newPayment._id}`, body, { headers, params: { today: todayLocal() } });
       } else {
-        response = await axios.post(
-          `${BASE_URL}/api/recurringbills`,
-          newPayment,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        setPayments([...payments, response.data]);
+        response = await axios.post(`${BASE_URL}/api/recurringbills`, { ...body, userId, today: todayLocal() }, { headers });
       }
+      await loadPayments();
 
       setMessage(response.data.message || 'Operation successful.');
       resetForm();
@@ -144,7 +135,13 @@ function RecurringPayments() {
 
   const handleEdit = (index) => {
     setCurrentPaymentIndex(index);
-    setNewPayment(payments[index]);
+    const payment = payments[index];
+    setNewPayment({
+      ...payment,
+      amount: String(payment.amount),
+      // legacy bills have no start date yet: start from their day of the month
+      startDate: payment.startDate || startDateForLegacyBill(payment.dueDate),
+    });
     setIsEditing(true);
     setShowModal(true);
   };
@@ -152,28 +149,61 @@ function RecurringPayments() {
   const handleDelete = async (id) => {
     try {
       await axios.delete(`${BASE_URL}/api/recurringbills/${id}`, {
+        params: { today: todayLocal() },
         headers: { Authorization: `Bearer ${token}` },
       });
-      setPayments(payments.filter((payment) => payment._id !== id));
+      await loadPayments();
     } catch (error) {
       console.error('Failed to delete payment:', error);
       setError('Unable to delete the payment.');
     }
   };
 
-  const formatDueDate = (dueDate) => {
-    if (!dueDate) return 'N/A';
-    return `Day of the Month ${dueDate}`;
+  const STATE_TEXT = { paid: 'Paid', dueToday: 'Due Today', overdue: 'Overdue', scheduled: 'Scheduled' };
+
+  // Confirm a payment (this month's or an earlier month's): creates its transaction once, dated on its due date.
+  const handlePay = async (occurrence) => {
+    setBusyKey(occurrence.key);
+    try {
+      await confirmPaid(occurrence, todayLocal());
+      await loadPayments();
+    } catch (err) {
+      setError(err.message || 'Unable to confirm the payment.');
+    } finally {
+      setBusyKey(null);
+    }
   };
+
+  // Undo a confirmed payment: the server removes its transaction and marks it unpaid again.
+  const handleUndo = async (occurrence) => {
+    setBusyKey(occurrence.key);
+    try {
+      await markUnpaid(occurrence, todayLocal());
+      await loadPayments();
+    } catch (err) {
+      setError(err.message || 'Unable to mark the payment as unpaid.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const describeSchedule = (payment) =>
+    `${frequencyLabel(payment.frequency)} · Next due ${formatDueDate(payment.nextDue)}`;
 
   return (
     <div className="recurring-payments-container">
       <header className="recurring-header">
-        <h1>Recurring Payments</h1>
+        <h1>Fixed Expenses</h1>
         <button onClick={() => setShowModal(true)} className="add-payment-btn">
           + Add New Payment
         </button>
       </header>
+
+      <MonthSelector />
+
+      <p className="fixed-expenses-note" data-testid="fixed-expenses-note">
+        All fixed expenses are managed under your {personal?.name || 'Personal Budget'}.
+      </p>
 
       <ul className="payments-list">
         {payments.length === 0 && (
@@ -190,8 +220,28 @@ function RecurringPayments() {
               </p>
               <p className="payment-amount">${payment.amount || '0.00'}</p>
               <p className="payment-due-date">
-                {formatDueDate(payment.dueDate) || 'N/A'}
+                {describeSchedule(payment)}
               </p>
+              <ul className="payment-occurrences">
+                {occurrences.filter((o) => o.recurringPaymentId === payment._id).map((o) => (
+                  <li key={o.key} className="payment-occurrence" data-testid="occurrence">
+                    <span>{formatDueDate(o.dueDate)}</span>
+                    <span className={`fixed-bill-status ${occurrenceState(o, todayLocal())}`}>
+                      {STATE_TEXT[occurrenceState(o, todayLocal())]}
+                    </span>
+                    {o.status === 'paid' && (
+                      <button type="button" disabled={busyKey === o.key} onClick={() => handleUndo(o)}>
+                        Mark as Unpaid
+                      </button>
+                    )}
+                    {o.status !== 'paid' && o.dueDate < `${todayLocal().slice(0, 7)}-01` && ( // earlier months only; this month's payments are confirmed from the reminders
+                      <button type="button" disabled={busyKey === o.key} onClick={() => handlePay(o)}>
+                        Mark as Paid
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </div>
             <div className="payment-buttons">
               <button
@@ -210,6 +260,26 @@ function RecurringPayments() {
           </li>
         ))}
       </ul>
+
+      {/* Payments of expenses that have since been removed (kept as history) */}
+      {occurrences.some((o) => !payments.some((p) => p._id === o.recurringPaymentId)) && (
+        <section className="removed-payments" data-testid="removed-payments">
+          <h3>Payments of removed expenses</h3>
+          <ul className="payment-occurrences">
+            {occurrences.filter((o) => !payments.some((p) => p._id === o.recurringPaymentId)).map((o) => (
+              <li key={o.key} className="payment-occurrence" data-testid="removed-occurrence">
+                <span>{o.name} — ${o.amount} · {formatDueDate(o.dueDate)}</span>
+                <span className={`fixed-bill-status ${occurrenceState(o, todayLocal())}`}>{STATE_TEXT[occurrenceState(o, todayLocal())]}</span>
+                {o.status === 'paid' ? (
+                  <button type="button" disabled={busyKey === o.key} onClick={() => handleUndo(o)}>Mark as Unpaid</button>
+                ) : (
+                  <button type="button" disabled={busyKey === o.key} onClick={() => handlePay(o)}>Mark as Paid</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {showModal && (
         <div className="modal">
@@ -251,29 +321,27 @@ function RecurringPayments() {
               />
             </label>
             <label>
-              Day of the Month Due:
-              <input
-                type="text"
-                name="dueDate"
-                value={newPayment.dueDate}
-                onChange={handleChange}
-                placeholder="e.g., Monthly on 15th"
-              />
-            </label>
-            <label>
-              Bank Account:
+              Frequency:
               <select
-                name="accountId"
-                value={newPayment.accountId}
+                name="frequency"
+                value={newPayment.frequency}
                 onChange={handleChange}
               >
-                <option value="">Select an account</option>
-                {accounts.map((account) => (
-                  <option key={account._id} value={account._id}>
-                    {account.type} - {account.number}
+                {FREQUENCY_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
                   </option>
                 ))}
               </select>
+            </label>
+            <label>
+              First Due Date:
+              <input
+                type="date"
+                name="startDate"
+                value={newPayment.startDate}
+                onChange={handleChange}
+              />
             </label>
             <div className="modal-buttons">
               <button onClick={handleAddOrEditPayment}>

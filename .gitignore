@@ -114,8 +114,10 @@ typings/
 # Yarn Integrity file
 .yarn-integrity
 
-# dotenv environment variables file
+# dotenv environment variables files (real values never get committed; *.example files are the templates)
 .env
+.env.*
+!.env.example
 
 # next.js build output
 .next
@@ -127,3 +129,7 @@ typings/
 ## Jekyll artifacts
 **/.jekyll-cache
 **/_site/
+
+## Test coverage / local tooling
+back-end/coverage/
+.claude/

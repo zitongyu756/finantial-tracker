@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useBudgetSpace } from '../context/BudgetSpaceContext';
 
 function CategoryManager({
     mode = "dropdown",
@@ -8,11 +9,15 @@ function CategoryManager({
 }) {
     const [categories, setCategories] = useState([]);
     const [customCategory, setCustomCategory] = useState('');
+    const { activeId } = useBudgetSpace(); // categories belong to the budget being viewed
 
     useEffect(() => {
+        if (!activeId) return undefined;
+        let cancelled = false; // ignore an answer for a budget that is no longer on screen
+        setCategories([]);
         const fetchCategories = async () => {
             try {
-                const response = await fetch('http://localhost:3001/api/categories', {
+                const response = await fetch(`http://localhost:3001/api/categories?budgetSpaceId=${activeId}`, {
                     headers: {
                         Authorization: `Bearer ${localStorage.getItem('token')}`,
                     },
@@ -23,15 +28,16 @@ function CategoryManager({
                 }
 
                 const data = await response.json();
-                setCategories(data || []);
+                if (!cancelled) setCategories(data || []);
             } catch (err) {
                 console.error('Error fetching categories:', err.message);
-                setCategories([]);
+                if (!cancelled) setCategories([]);
             }
         };
 
         fetchCategories();
-    }, []);
+        return () => { cancelled = true; };
+    }, [activeId]);
 
     const handleAddCustomCategory = async () => {
         if (!customCategory.trim()) {
@@ -46,7 +52,7 @@ function CategoryManager({
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${localStorage.getItem('token')}`,
                 },
-                body: JSON.stringify({ name: customCategory }),
+                body: JSON.stringify({ name: customCategory, budgetSpaceId: activeId }),
             });
 
             if (!response.ok) {
